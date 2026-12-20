@@ -1013,7 +1013,7 @@ function settings() {
         help: 'このブラウザに暗号化せず保存し、Tavilyにだけ送信します。書き出しファイルには含めません。共用の端末では使用後に空にして保存してください。',
       })),
     h('section', { class: 'stack' }, h('h2', {}, 'AIでお題を作る'),
-      h('p', { class: 'dim' }, 'ジャンルを作る画面で、テーマの単語からお題の候補を自動で作ります。Claude（Anthropic）のAPIキーが必要で、1回ごとに料金がかかります（目安は数十円〜100円ほど）。キーは Claude Console（platform.claude.com）の「API Keys」で作れます。'),
+      h('p', { class: 'dim' }, 'ジャンルを作る画面で、テーマの単語からお題の候補を自動で作ります。Claude（Anthropic）のAPIキーが必要で、1回ごとに料金がかかります（目安は数円ほど）。キーは Claude Console（platform.claude.com）の「API Keys」で作れます。'),
       keyForm({
         service: 'Claude', setting: 'claudeKey', placeholder: 'sk-ant-…', prefix: 'sk-ant-', clean: cleanClaudeKey, check: checkClaudeKey,
         help: 'このブラウザに暗号化せず保存し、Claudeにだけ送信します。書き出しファイルには含めません。共用の端末では使用後に空にして保存してください。',

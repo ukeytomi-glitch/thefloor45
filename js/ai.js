@@ -6,7 +6,7 @@
 import { TYPES, itemKey, makeEntry } from './quiz.js';
 
 const SDK = 'https://esm.sh/@anthropic-ai/sdk@1.23.0';
-const MODEL = 'claude-opus-5-5';
+const MODEL = 'claude-haiku-5-5'; // お題の候補作りには十分で、費用が安い（1回 数円ほど）
 export const MIN_ITEMS = 50;
 export const MAX_ITEMS = 100;
 const LEVEL_IDS = ['easy', 'normal', 'hard'];
@@ -176,11 +176,9 @@ export async function generateItems({ apiKey, theme, type, chosen = false, onPro
   try {
     for (let turn = 0; turn < 6; turn++) {
       onProgress('AIが考えています…');
-      const stream = api.beta.messages.stream({
+      const stream = api.messages.stream({
         model: MODEL,
         max_tokens: 64000,
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default', // 安全確認で断られたときは、別のモデルで続ける
         thinking: { type: 'adaptive' },
         output_config: { effort: 'medium' },
         system: SYSTEM,
