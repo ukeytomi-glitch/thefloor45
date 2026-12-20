@@ -14,7 +14,7 @@ export const state = {
   plays: [],
   genreLog: [],
   players: [],
-  settings: { provider: 'auto', tavilyKey: '', muted: false, mode: 'jikkuri', kind: 'practice' },
+  settings: { provider: 'auto', tavilyKey: '', claudeKey: '', muted: false, mode: 'jikkuri', kind: 'practice' },
   deletedGenres: {}, // 同梱データの復活を防ぐための削除記録 { id: 削除日時 }
   user: null, // ログイン中の人 { uid, name }。保存しない
   pending: {}, // 共有データベースへ未送信の変更 { id: 変更した人のuid（不明なら true） }
@@ -257,7 +257,7 @@ export function saveGenre({ id, name, hint, type = 'image', entries }) {
   genre.items = entries.map((entry) => {
     const item = old.get(itemKey(kind, entry));
     if (!item) {
-      const fresh = { id: newId(), ...entry, image: null, review: false, candidates: [], level: 'normal', updatedAt: stampAfter() };
+      const fresh = { id: newId(), ...entry, image: null, review: false, candidates: [], level: levelOf(entry), updatedAt: stampAfter() };
       markEdits(genre.id, fresh.id, Object.keys(entry));
       return fresh;
     }

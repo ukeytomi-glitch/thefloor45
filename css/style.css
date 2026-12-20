@@ -217,3 +217,7 @@ dialog::backdrop { background: #14204ab3; }
   .answer { height: 40px; font-size: 1.7rem; }
   .startbar { position: static; }
 }
+
+/* AIで候補を作る */
+.ai-panel { padding: 16px; background: var(--paper); border: 2px dashed var(--line); border-radius: 4px; }
+.ai-panel .row > p { flex: 1 1 240px; }

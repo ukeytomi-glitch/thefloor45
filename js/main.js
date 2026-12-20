@@ -1,3 +1,4 @@
+import { MAX_ITEMS, MIN_ITEMS, checkClaudeKey, cleanClaudeKey, generateItems } from './ai.js';
 import { connectCloud } from './cloud.js';
 import { FIREBASE } from './config.js';
 import { play, setMuted, unlockAudio } from './audio.js';
@@ -14,13 +15,14 @@ import {
   LEVELS, addPlayer, deleteGenre, editItem, exportAll, exportGenres, genreNameTaken, importData, isLocalOnly, levelOf, openStore,
   playableItems, removePlayer, saveGenre, state, touchGenre, updateSettings, userNameKey,
 } from './store.js';
-import { button, download, eyeIcon, field, formatDate, h, picture, toast } from './ui.js';
+import { button, download, eyeIcon, field, formatDate, formatDay, h, picture, toast } from './ui.js';
 
 const app = document.getElementById('app');
 const session = { player: '', genreId: null }; // 今の挑戦者と選択中のジャンル
 const jobs = new Map(); // 画像取得中のジャンル: id → { done, total }
 let current = { view: null, arg: null };
 let stopGame = null;
+let stopAi = null; // 候補を作っている途中のAIを止める
 const sharing = !!FIREBASE.databaseURL;
 let cloud = null; // Firebaseとの接続。つながるまで null
 let cloudFailed = false;
@@ -34,6 +36,8 @@ const views = { home, game, result, ranking, genres, genreForm, genreImages, his
 function go(view, arg) {
   stopGame?.();
   stopGame = null;
+  stopAi?.();
+  stopAi = null;
   live.forEach((entry) => entry.stop?.());
   live.clear();
   current = { view, arg };
@@ -310,7 +314,7 @@ function result(r) {
     h('div', { class: 'headline' }, r.cleared ? 'クリア！' : '時間切れ'),
     h('h2', {}, `${r.player} さん「${r.genreName}」`),
     h('div', { class: 'num' }, r.correct, h('small', {}, ` 問正解 / ${r.asked}問出題`)),
-    h('p', { class: 'dim' }, `${MODES[modeOf(r.mode)].label}　残り ${r.remaining.toFixed(1)}秒　× ${r.wrong}問　パス ${r.passed}問　全${r.total}問`),
+    h('p', { class: 'dim' }, `${MODES[modeOf(r.mode)].label}　残り ${r.remaining.toFixed(1)}秒　× ${r.wrong}問（うちパス ${r.passed}問）　全${r.total}問`),
     rankNote(r),
     h('div', { class: 'row' },
       r.ranked ? button('ランキングを見る', () => go('ranking', { genreId: r.genreId, mode: r.mode }), 'primary')
@@ -348,7 +352,7 @@ function ranking(arg = {}) {
         r.rank, r.uid === me()?.uid ? h('strong', {}, `${userName(r.uid)}（自分）`) : userName(r.uid), `${r.correct}問`, `${r.wrong}問`,
         `${r.remaining.toFixed(1)}秒`, `${r.asked} / ${r.total}`, formatDate(r.at),
         me()?.admin && button('消す', () => removeScore(r), 'small danger', { 'aria-label': `${userName(r.uid)}の記録を消す` })].filter((c) => c !== undefined && c !== false)))),
-    h('p', { class: 'dim' }, '1人につき最高成績の1件だけが載ります。順位は、正解の多さ、不正解の少なさ、残り時間の長さの順で決まります。'),
+    h('p', { class: 'dim' }, '1人につき最高成績の1件だけが載ります。順位は、正解の多さ、不正解（パスを含む）の少なさ、残り時間の長さの順で決まります。'),
   );
 }
 
@@ -359,7 +363,7 @@ function creditText(g) {
   if (!sharing || isLocalOnly(g) || !cloud) return '';
   const creator = cloud.creators[g.id];
   const by = cloud.index[g.id]?.by;
-  return `作成: ${creator ? userName(creator) : '記録なし'}${by ? ` / 最終更新: ${userName(by)}（${formatDate(g.updatedAt)}）` : ''}`;
+  return `作成: ${creator ? userName(creator) : '記録なし'}${by ? ` / 最終更新: ${userName(by)}（${formatDay(g.updatedAt)}）` : ''}`;
 }
 
 function genres() {
@@ -402,6 +406,20 @@ function genreForm(id) {
   const kinds = Object.entries(TYPES).map(([value, t]) => h('button', {
     type: 'button', class: 'mode', onclick: () => { type = value; syncType(); },
   }, h('strong', {}, t.label), h('span', {}, t.text)));
+  const aiLevels = new Map(); // AIが付けた難易度: お題の見分け値 → 難易度。新しいお題を保存するときに使う
+  const ai = aiPanel({
+    type: () => type,
+    onItems(result) {
+      const have = new Set(parseEntries(type, items.value).entries.map((e) => itemKey(type, e)));
+      const fresh = result.entries.filter((e) => !have.has(itemKey(type, e)));
+      fresh.forEach((e) => aiLevels.set(itemKey(type, e), e.level));
+      items.value = [items.value.trimEnd(), ...fresh.map((e) => toLine(type, e))].filter(Boolean).join('\n');
+      if (!name.value.trim()) name.value = result.name;
+      if (type === 'image' && !hint.value.trim()) hint.value = result.hint;
+      syncItems();
+      return fresh.length;
+    },
+  });
 
   function syncType() {
     kinds.forEach((k, i) => k.setAttribute('aria-pressed', String(Object.keys(TYPES)[i] === type)));
@@ -443,7 +461,12 @@ function genreForm(id) {
   function submit(e) {
     e.preventDefault();
     if (!canEdit()) return toast('ログインしてから保存してください');
-    const { entries, errors } = parseEntries(type, items.value);
+    const { entries: parsed, errors } = parseEntries(type, items.value);
+    // AIが作ったお題には、AIが付けた難易度を付ける（すでにあるお題の難易度は変えない）
+    const entries = parsed.map((e) => {
+      const key = itemKey(type, e);
+      return !initial.has(key) && aiLevels.has(key) ? { ...e, level: aiLevels.get(key) } : e;
+    });
     const data = { id, type, name: name.value.trim(), hint: hint.value.trim(), entries };
     if (!data.name) return toast('ジャンル名を入力してください');
     if (errors.length) {
@@ -472,6 +495,7 @@ function genreForm(id) {
     h('form', { class: 'stack', style: 'gap:18px', onsubmit: submit },
       g ? h('p', { class: 'dim' }, `種類: ${TYPES[type].label}（あとから変えられません）`)
         : h('div', { class: 'stack' }, h('h2', {}, 'クイズの種類'), h('div', { class: 'modes types' }, kinds), h('p', { class: 'dim' }, '種類は、保存したあとは変えられません。')),
+      ai,
       field('ジャンル名', name),
       hintField,
       h('div', { class: 'stack' }, field(itemsLabel, items), itemsHelp, blankButton, count, problems, preview),
@@ -486,6 +510,75 @@ function genreForm(id) {
       h('p', {}, sharing && !isLocalOnly(g) ? '全員の画面から消え、ランキングも消えます。プレイ履歴は残ります。' : 'この端末から消えます。プレイ履歴は残ります。'),
       button('このジャンルを削除', remove, 'danger')),
   );
+}
+
+/**
+ * テーマの単語から、AIにお題の候補を作ってもらう欄。広すぎるテーマなら、ジャンルを3つ提案してもらい選ぶ。
+ * onItems(result) は候補を入力欄に入れ、入れた件数を返す。
+ */
+function aiPanel({ type, onItems }) {
+  const panel = h('section', { class: 'stack ai-panel' });
+  const theme = h('input', { maxlength: 60, placeholder: '例: Jリーグのチーム、戦国武将、サッカー', 'aria-label': 'テーマ', onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); run(theme.value.trim(), false); } } });
+  const startButton = button('候補を作る', () => run(theme.value.trim(), false), 'primary');
+  const status = h('p', { role: 'status' });
+  const choices = h('div', { class: 'stack' });
+  let controller = null;
+
+  function busy(on) {
+    startButton.disabled = on;
+    theme.disabled = on;
+    choices.querySelectorAll('button').forEach((b) => { b.disabled = on; });
+  }
+
+  async function run(text, chosen) {
+    if (!text) { theme.focus(); return toast('テーマを入力してください'); }
+    if (!state.settings.claudeKey) return toast('設定画面でClaudeのAPIキーを登録してください');
+    controller = new AbortController();
+    stopAi = () => controller?.abort();
+    const cancel = button('中止', () => controller?.abort(), 'small');
+    busy(true);
+    status.className = '';
+    status.replaceChildren(`「${text}」の候補を作っています…`, ' ', cancel);
+    const kind = TYPES[type()].label;
+    try {
+      const result = await generateItems({
+        apiKey: state.settings.claudeKey, theme: text, type: type(), chosen, signal: controller.signal,
+        onProgress: (note) => { status.firstChild.textContent = `「${text}」: ${note}（1〜3分かかります）`; },
+      });
+      if (result.kind === 'broad') {
+        status.textContent = `「${text}」は広いテーマです。どれで${kind}のジャンルを作りますか？`;
+        choices.replaceChildren(
+          h('div', { class: 'modes' }, result.suggestions.map((sug) => h('button', {
+            type: 'button', class: 'mode', onclick: () => { theme.value = sug.name; run(sug.name, true); },
+          }, h('strong', {}, sug.name), h('span', {}, sug.reason)))),
+          h('div', {}, button(`提案を使わず「${text}」のまま作る`, () => run(text, true), 'small')));
+      } else {
+        choices.replaceChildren();
+        const added = onItems(result);
+        const few = result.entries.length < MIN_ITEMS ? `（目標の${MIN_ITEMS}件に届きませんでした）` : '';
+        status.textContent = added
+          ? `${added}件の候補を下の欄に入れました${few}。内容を確かめ、不要な行を消してから保存してください。難易度はAIが付けたものを使い、保存後に変えられます。`
+          : 'AIが作った候補は、すべて入力済みのお題と同じでした。';
+      }
+    } catch (e) {
+      status.className = e.aborted ? '' : 'error';
+      status.textContent = e.aborted ? '中止しました。' : e.message;
+    } finally {
+      controller = null;
+      stopAi = null;
+      busy(false);
+    }
+  }
+
+  panel.append(
+    h('h2', {}, 'AIで候補を作る（任意）'),
+    h('p', { class: 'dim' }, `テーマの単語を入れると、AIがウェブで調べ、知名度や難易度を考えた候補を${MIN_ITEMS}〜${MAX_ITEMS}件ほど作って下の欄に入れます。広すぎるテーマ（例: サッカー）なら、具体的なジャンルを3つ提案します。下の欄に手で入力してもかまいません。`),
+    state.settings.claudeKey
+      ? h('div', { class: 'row' }, theme, startButton)
+      : h('div', { class: 'row' }, h('p', { class: 'dim' }, '使うには、設定画面でClaude（Anthropic）のAPIキーを登録してください。'), button('設定を開く', () => go('settings'), 'small')),
+    status, choices,
+    h('p', { class: 'dim' }, 'AIの候補には誤りが含まれることがあります。遊ぶ前に確認してください。'));
+  return panel;
 }
 
 /** 管理者だけに表示する、作成者の設定。 */
@@ -666,7 +759,7 @@ const TEXT_FIELDS = [['text', '問題'], ['name', '答え'], ['level', '難易�
 function editNote(fields, labels) {
   const rows = labels.filter(([f]) => fields?.[f]);
   return h('ul', { class: 'edits' }, rows.length
-    ? rows.map(([f, label]) => h('li', {}, `${label}: ${userName(fields[f].uid)}（${formatDate(fields[f].at)}）`))
+    ? rows.map(([f, label]) => h('li', {}, `${label}: ${userName(fields[f].uid)}（${formatDay(fields[f].at)}）`))
     : h('li', {}, '編集した人の記録なし'));
 }
 
@@ -830,16 +923,15 @@ function history(filter = { player: '', genre: '' }) {
 
 // ---- 設定 ----
 
-let hideKey = () => {};
+const keyHiders = new Set();
 // 別のタブやアプリに切り替えたときも、表示中のAPIキーを伏せ字に戻す
-document.addEventListener('visibilitychange', () => { if (document.hidden) hideKey(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) keyHiders.forEach((hide) => hide()); });
 
-function settings() {
-  const provider = h('select', { onchange: () => { updateSettings({ provider: provider.value }); toast('保存しました'); } },
-    Object.entries(PROVIDERS).map(([id, label]) => h('option', { value: id, selected: id === state.settings.provider }, label)));
+/** APIキーの入力欄。確かめてから保存する。 */
+function keyForm({ service, setting, placeholder, prefix, clean, check, help }) {
   // type=password だとブラウザが別サイトのパスワードを自動入力することがあるため、CSSで伏せ字にする
   const key = h('input', {
-    class: 'secret', 'aria-label': 'Tavily APIキー', value: state.settings.tavilyKey, placeholder: 'tvly-…', name: 'tavily-key',
+    class: 'secret', 'aria-label': `${service} APIキー`, value: state.settings[setting], placeholder, name: `${setting}-input`,
     autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'data-1p-ignore': true, 'data-lpignore': 'true',
   });
   // 目のボタン。画面を開くたびに作り直すため、ほかの画面から戻ると必ず伏せ字になる
@@ -852,32 +944,32 @@ function settings() {
     eye.replaceChildren(eyeIcon(visible));
   }
   showKey(false);
-  hideKey = () => showKey(false);
+  keyHiders.add(() => showKey(false));
   const keyStatus = h('p', { class: 'dim', role: 'status' });
   const keyButton = h('button', { class: 'btn', type: 'submit' }, '確認して保存');
-  const tail = () => `末尾 ${state.settings.tavilyKey.slice(-4)}`;
-  keyStatus.textContent = state.settings.tavilyKey ? `保存済み（${tail()}）` : '未設定';
+  const tail = () => `末尾 ${state.settings[setting].slice(-4)}`;
+  keyStatus.textContent = state.settings[setting] ? `保存済み（${tail()}）` : '未設定';
 
   async function saveKey(e) {
     e.preventDefault();
     if (!key.value.trim()) {
-      updateSettings({ tavilyKey: '' });
+      updateSettings({ [setting]: '' });
       keyStatus.textContent = 'キーを削除しました。';
       return;
     }
-    const value = cleanTavilyKey(key.value);
+    const value = clean(key.value);
     if (!value) {
-      keyStatus.textContent = 'Tavilyのキーは「tvly-」で始まります。入力内容を確認してください。';
+      keyStatus.textContent = `${service}のキーは「${prefix}」で始まります。入力内容を確認してください。`;
       return;
     }
     keyButton.disabled = true;
-    keyStatus.textContent = 'Tavilyに確認しています…';
-    let note = 'Tavilyで使えることを確認し、保存しました';
+    keyStatus.textContent = `${service}に確認しています…`;
+    let note = `${service}で使えることを確認し、保存しました`;
     try {
-      await checkTavilyKey(value);
+      await check(value);
     } catch (err) {
       if (err.rejected) {
-        keyStatus.textContent = 'Tavilyがこのキーを受け付けなかったため、保存していません。Tavilyの管理画面で「tvly-」から末尾までコピーし直してください。';
+        keyStatus.textContent = `${service}がこのキーを受け付けなかったため、保存していません。管理画面で「${prefix}」から末尾までコピーし直してください。`;
         return;
       }
       note = `保存しましたが、使えるかは確認できていません（${err.message}）`;
@@ -885,9 +977,19 @@ function settings() {
       keyButton.disabled = false;
     }
     key.value = value;
-    updateSettings({ tavilyKey: value });
+    updateSettings({ [setting]: value });
     keyStatus.textContent = `${note}（${tail()}）`;
   }
+
+  return h('form', { class: 'stack', onsubmit: saveKey },
+    field(`${service} APIキー`, h('div', { class: 'with-eye' }, key, eye), help),
+    keyStatus, h('div', {}, keyButton));
+}
+
+function settings() {
+  keyHiders.clear();
+  const provider = h('select', { onchange: () => { updateSettings({ provider: provider.value }); toast('保存しました'); } },
+    Object.entries(PROVIDERS).map(([id, label]) => h('option', { value: id, selected: id === state.settings.provider }, label)));
 
   async function load(e) {
     const file = e.target.files[0];
@@ -906,9 +1008,16 @@ function settings() {
     sharing && h('section', { class: 'stack' }, h('h2', {}, 'アカウント'), accountPanel()),
     h('section', { class: 'stack' }, h('h2', {}, '画像検索'),
       field('検索先', provider, '自動では、APIキーがあればTavilyを使い、見つからないときにWikipediaなどで補います。'),
-      h('form', { class: 'stack', onsubmit: saveKey },
-        field('Tavily APIキー', h('div', { class: 'with-eye' }, key, eye), 'このブラウザに暗号化せず保存し、Tavilyにだけ送信します。書き出しファイルには含めません。共用の端末では使用後に空にして保存してください。'),
-        keyStatus, h('div', {}, keyButton))),
+      keyForm({
+        service: 'Tavily', setting: 'tavilyKey', placeholder: 'tvly-…', prefix: 'tvly-', clean: cleanTavilyKey, check: checkTavilyKey,
+        help: 'このブラウザに暗号化せず保存し、Tavilyにだけ送信します。書き出しファイルには含めません。共用の端末では使用後に空にして保存してください。',
+      })),
+    h('section', { class: 'stack' }, h('h2', {}, 'AIでお題を作る'),
+      h('p', { class: 'dim' }, 'ジャンルを作る画面で、テーマの単語からお題の候補を自動で作ります。Claude（Anthropic）のAPIキーが必要で、1回ごとに料金がかかります（目安は数円ほど）。キーは Claude Console（platform.claude.com）の「API Keys」で作れます。'),
+      keyForm({
+        service: 'Claude', setting: 'claudeKey', placeholder: 'sk-ant-…', prefix: 'sk-ant-', clean: cleanClaudeKey, check: checkClaudeKey,
+        help: 'このブラウザに暗号化せず保存し、Claudeにだけ送信します。書き出しファイルには含めません。共用の端末では使用後に空にして保存してください。',
+      })),
     h('section', { class: 'stack' }, h('h2', {}, '練習の挑戦者'),
       state.players.length ? h('div', { class: 'row' }, state.players.map((p) =>
         button(`${p}　×`, () => { removePlayer(p); settings(); }, 'small', { 'aria-label': `${p}を選択肢から外す` })))
@@ -952,7 +1061,7 @@ function help() {
       notes(
         '45秒のタイマーは、不正解のときも、パスの答えが出ている間も止まりません。残り10秒で時間の表示が赤くなります。',
         '時間内にすべてのお題を出し切るとクリアです。パスしたお題も出し切った数に入ります。',
-        '不正解は問題ごとに数えます。同じ問題で×を何度押しても1問です。そのあと正解すると、正解にも数えます。',
+        '不正解は問題ごとに数えます。パスも不正解に数えます。同じ問題で×を何度押しても、×のあとにパスしても1問です。×のあと正解すると、正解にも数えます。',
         '「中断」を押したゲームは、履歴にもランキングにも残りません。'),
       h('div', {}, button('プレイ画面へ', () => go('home'), 'primary'))),
     sharing && h('section', { class: 'stack guide' }, h('h2', {}, 'ログインと名前'),
@@ -963,7 +1072,7 @@ function help() {
     h('section', { class: 'stack guide' }, h('h2', {}, 'ジャンルを作るとき'),
       steps(
         '「ジャンル」の「ジャンルを作る」を押します。',
-        'クイズの種類を選び、ジャンル名と問題を1行に1つずつ入力します。',
+        'クイズの種類を選び、ジャンル名と問題を1行に1つずつ入力します。「AIで候補を作る」にテーマを入れると、候補を自動で入れられます（設定でClaudeのAPIキーが必要）。',
         '保存すると「お題」の画面が開きます。「編集」で、問題や答え、難易度を変えられます。'),
       h('h3', {}, 'クイズの種類と書き方'),
       terms('states',

@@ -8,7 +8,7 @@ export const MODES = {
   jikkuri: { label: 'じっくり', holdMs: 1500, text: '正解すると、答えを1.5秒見せてから次へ進みます。その間、時間は止まります。' },
   gangan: { label: 'ガンガン', holdMs: 0, text: '正解すると、すぐ次の画像へ進みます。前の答えは画像の下に出ます。' },
 };
-/** ランキングの順位。正解が多い → 不正解が少ない → 残り時間が長い。前者が上なら負の数。 */
+/** ランキングの順位。正解が多い → 不正解（パスを含む）が少ない → 残り時間が長い。前者が上なら負の数。 */
 export const compareScores = (a, b) => b.correct - a.correct || a.wrong - b.wrong || b.remaining - a.remaining;
 export const betterScore = (a, b) => compareScores(a, b) < 0;
 
@@ -36,8 +36,8 @@ export class Round {
     this.paused = false; // 正解した答えを見せていて、タイマーが止まっているか
     this.index = 0;
     this.correctCount = 0;
-    this.wrongCount = 0; // ×を押した回数ではなく、×が付いた問題の数
-    this.missed = false; // 今の問題に×が付いたか
+    this.wrongCount = 0; // ×を押した回数ではなく、×かパスが付いた問題の数
+    this.missed = false; // 今の問題に×かパスが付いたか
     this.passCount = 0;
     this.revealUntil = null;
     this.warned = false;
@@ -98,6 +98,8 @@ export class Round {
   pass() {
     if (!this.#accepting()) return;
     this.passCount++;
+    if (!this.missed) this.wrongCount++; // パスも不正解に数える。×のあとのパスは同じ問題なので1問のまま
+    this.missed = true;
     this.revealUntil = this.now() + PASS_MS;
     this.onEvent('pass', this.current);
   }
