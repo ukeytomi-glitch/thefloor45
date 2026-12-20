@@ -140,6 +140,7 @@ export function runGame(root, { genre, player, uid, ranked, mode, onFinish, onAb
     },
     pass({ name }) {
       play('pass');
+      misses.textContent = `× ${round.wrongCount}`; // パスも不正解に数える
       enable(false);
       showAnswer('passed', name);
     },

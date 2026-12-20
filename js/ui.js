@@ -46,6 +46,9 @@ export const formatDate = (iso) => new Date(iso).toLocaleString('ja-JP', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
 });
 
+/** 日付だけ（時刻なし）。 */
+export const formatDay = (iso) => new Date(iso).toLocaleDateString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit' });
+
 export function download(name, data) {
   const url = URL.createObjectURL(new Blob([`${JSON.stringify(data, null, 2)}\n`], { type: 'application/json' }));
   h('a', { href: url, download: name }).click();

@@ -85,8 +85,16 @@ test('不正解は×を押した回数ではなく、問題ごとに数える', 
   assert.equal(s.of('wrong').length, 3); // 音などの合図は押すたびに出す
   s.round.correct(); s.round.wrong(); s.round.wrong();
   assert.equal(s.round.wrongCount, 2);
-  s.round.pass(); s.advance(3000); s.round.correct();
+  s.round.pass(); s.advance(3000); s.round.correct(); // ×のあとのパスは同じ問題なので数えない
   assert.deepEqual([s.round.summary().wrong, s.round.summary().correct, s.round.summary().passed], [2, 2, 1]);
+});
+
+test('パスも不正解に数える', () => {
+  const s = setup(4);
+  s.round.pass(); s.advance(3000);
+  assert.deepEqual([s.round.wrongCount, s.round.passCount], [1, 1]);
+  s.round.correct(); s.round.pass(); s.advance(3000);
+  assert.deepEqual([s.round.wrongCount, s.round.passCount, s.round.correctCount], [2, 2, 1]);
 });
 
 test('じっくりでは、正解の答えを見せる間だけタイマーと操作を止める', () => {
