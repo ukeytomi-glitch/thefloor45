@@ -4,7 +4,7 @@ import { FIREBASE } from './config.js';
 import { play, setMuted, unlockAudio } from './audio.js';
 import { runGame } from './game.js';
 import {
-  PROVIDERS, buildQuery, checkImages, checkTavilyKey, cleanTavilyKey, fileToDataUrl, findImage, isBroken, loadImage, mapLimit, searchImages,
+  PROVIDERS, QUERY_MODES, buildQuery, checkImages, checkTavilyKey, cleanTavilyKey, fileToDataUrl, findImage, isBroken, loadImage, mapLimit, searchImages,
 } from './images.js';
 import { TYPES, itemKey, makeEntry, parseEntries, parseItems, questionText, toLine, typeOf } from './quiz.js';
 import { startRecords } from './records.js';
@@ -13,7 +13,7 @@ import { startSharing } from './share.js';
 import * as store from './store.js';
 import {
   LEVELS, addPlayer, deleteGenre, editItem, exportAll, exportGenres, genreNameTaken, importData, isLocalOnly, levelOf, openStore,
-  playableItems, removePlayer, renameGenre, saveGenre, state, touchGenre, updateSettings, userNameKey,
+  playableItems, removeItem, removePlayer, renameGenre, saveGenre, state, touchGenre, updateSettings, userNameKey,
 } from './store.js';
 import { button, download, eyeIcon, field, formatDate, formatDay, h, picture, toast } from './ui.js';
 
@@ -400,7 +400,7 @@ function genreForm(id) {
   const preview = h('div', { class: 'preview' });
   const itemsLabel = h('span');
   const itemsHelp = h('p', { class: 'dim' });
-  const hintField = field('検索の補足ワード（任意）', hint, 'ジャンル名と一緒に検索します。「世界の建物」なら「建築」のように、お題の説明文に出てきそうな語が効果的です。');
+  const hintField = field('検索の補足ワード（任意）', hint, '画像検索の確認で、検索ワードを「ジャンル名＋補足ワード＋お題」にしたときに添えます。Wikipediaでは、ジャンルに合う記事かの判定にも使います。「世界の建物」なら「建築」のように、お題の説明文に出てきそうな語が効果的です。');
   const blankButton = h('div', {}, button('選んだ部分を【】で囲む', wrapBlank, 'small'));
   const submitButton = h('button', { class: 'btn primary', type: 'submit' });
   const kinds = Object.entries(TYPES).map(([value, t]) => h('button', {
@@ -458,7 +458,7 @@ function genreForm(id) {
   items.addEventListener('input', syncItems);
   syncType();
 
-  function submit(e) {
+  async function submit(e) {
     e.preventDefault();
     if (!canEdit()) return toast('ログインしてから保存してください');
     const { entries: parsed, errors } = parseEntries(type, items.value);
@@ -479,9 +479,23 @@ function genreForm(id) {
     const known = new Set([...initial, ...entries.map((e) => itemKey(type, e))]);
     for (const i of g?.items ?? []) if (!known.has(itemKey(type, i))) entries.push({ name: i.name, ...(i.text && { text: i.text }) });
     const contextChanged = g && (g.name !== data.name || g.hint !== data.hint);
+    const needsImage = (i) => !i?.image || (i.review && contextChanged);
+    // 検索する前に、検索ワードとお題を確かめてもらう。キャンセルなら保存もせず、この画面に戻る
+    let queryMode = null;
+    if (type === 'image') {
+      const old = new Map(g?.items.map((i) => [itemKey(type, i), i]));
+      const names = entries.filter((e) => needsImage(old.get(itemKey(type, e)))).map((e) => e.name);
+      if (names.length) {
+        const answer = await confirmImageSearch(data, names, { skip: '保存だけする（画像は検索しない）', cancel: 'キャンセルして直す' });
+        if (!answer) return;
+        if (answer !== 'skip') queryMode = answer;
+      }
+      if (!canEdit()) return toast('ログインしてから保存してください');
+      if (genreNameTaken(data.name, id)) return toast('同じ名前のジャンルがすでにあります');
+    }
     const genre = saveGenre(data);
     go('genreImages', genre.id);
-    if (type === 'image') fetchImages(genre, genre.items.filter((i) => !i.image || (i.review && contextChanged)));
+    if (queryMode) fetchImages(genre, genre.items.filter(needsImage), queryMode);
   }
 
   function remove() {
@@ -636,7 +650,52 @@ function creatorPicker(g) {
   people.map(([uid, u]) => h('option', { value: uid, selected: uid === creator }, u.name)))));
 }
 
-async function fetchImages(genre, targets) {
+/**
+ * 画像検索の前に、クレジットの注意・検索ワード・検索するお題を見せて確かめてもらう。
+ * 検索するなら検索ワードの作り方（QUERY_MODES のキー）、skip を押したら 'skip'、やめたら null を返す。
+ */
+function confirmImageSearch(genre, names, { skip, cancel = 'キャンセル' } = {}) {
+  return new Promise((resolve) => {
+    let answer = null;
+    let mode = Object.hasOwn(QUERY_MODES, state.settings.queryMode) ? state.settings.queryMode : 'item';
+    const list = h('ol', { class: 'queries', 'aria-label': '検索ワードの一覧' });
+    const show = () => list.replaceChildren(...names.map((n) => h('li', {}, buildQuery(genre, n, mode))));
+    const dialog = h('dialog', { onclose: () => { dialog.remove(); resolve(answer); } });
+    const close = (value) => { answer = value; dialog.close(); };
+    function search(e) {
+      e.preventDefault();
+      updateSettings({ queryMode: mode }); // 次回も同じ作り方を選んでおく
+      close(mode);
+    }
+    dialog.append(h('form', { class: 'stack', style: 'gap:16px', onsubmit: search },
+      h('h2', {}, '画像検索の確認'),
+      h('div', { class: 'notice' },
+        h('p', {}, h('strong', {}, '画像検索はクレジットを消費します。検索は無駄なく行ってください。')),
+        h('p', {}, '検索ワード、検索リストは問題ないですか？')),
+      h('fieldset', { class: 'choices' }, h('legend', {}, '検索ワード'),
+        Object.entries(QUERY_MODES).map(([id, label]) => h('label', { class: 'choice' },
+          h('input', { type: 'radio', name: 'query-mode', value: id, checked: id === mode, onchange: () => { mode = id; show(); } }),
+          `${label}（例: ${buildQuery(genre, names[0], id)}）`))),
+      h('p', {}, `検索するお題: ${names.length}件（1件につき1回検索します）`),
+      list,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', type: 'submit', autofocus: true }, `${names.length}件を検索する`),
+        skip && button(skip, () => close('skip')),
+        button(cancel, () => close(null)))));
+    show();
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
+/** 確認してから画像を検索する。 */
+async function searchAfterConfirm(genre, targets) {
+  if (!targets.length || jobs.has(genre.id)) return;
+  const queryMode = await confirmImageSearch(genre, targets.map((i) => i.name));
+  if (queryMode && canEdit() && state.genres.has(genre.id)) fetchImages(genre, targets.filter((i) => genre.items.includes(i)), queryMode);
+}
+
+async function fetchImages(genre, targets, queryMode) {
   if (!targets.length || jobs.has(genre.id)) return;
   const job = { done: 0, total: targets.length };
   jobs.set(genre.id, job);
@@ -645,7 +704,7 @@ async function fetchImages(genre, targets) {
   refresh();
   try {
     await mapLimit(targets, 2, async (item) => {
-      const found = await findImage(genre, item.name, state.settings);
+      const found = await findImage(genre, item.name, { ...state.settings, queryMode });
       found.errors.forEach((e) => errors.add(e));
       if (found.image) {
         editItem(genre, item, { image: found.image, review: !found.image.confident, candidates: found.candidates });
@@ -731,9 +790,9 @@ function genreImages(id) {
           touchGenre(g, ...review);
           genreImages(id);
         }, 'small'),
-        editable && missing.length > 0 && button('画像なしを再検索', () => fetchImages(g, missing), 'small', { disabled: !!job }),
+        editable && missing.length > 0 && button('画像なしを再検索', () => searchAfterConfirm(g, missing), 'small', { disabled: !!job }),
         editable && button('全件を検索し直す', () => {
-          if (confirm('手動で選んだ画像も含めて、すべて検索し直します。よろしいですか？')) fetchImages(g, g.items);
+          if (confirm('手動で選んだ画像も含めて、すべて検索し直します。よろしいですか？')) searchAfterConfirm(g, g.items);
         }, 'small', { disabled: !!job }))),
     container,
   );
@@ -789,9 +848,28 @@ function openTextEditor(genre, item) {
     type === 'reading' && field('読み方（答え）', name),
     field('難易度', level),
     message,
-    h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, '保存'), button('キャンセル', () => dialog.close()))));
+    h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, '保存'), button('キャンセル', () => dialog.close()))),
+    removeSection(genre, item, dialog));
   document.body.append(dialog);
   dialog.showModal();
+}
+
+/** お題の編集画面の下に出す、お題をリストから消す欄。 */
+function removeSection(genre, item, dialog) {
+  function remove() {
+    if (!canEdit()) return toast('ログインしてから削除してください');
+    if (!genre.items.includes(item)) { dialog.close(); return toast('このお題はすでに削除されています'); }
+    if (genre.items.length <= 1) return toast('お題が1件だけのときは削除できません');
+    if (!confirm(`「${item.name}」をお題のリストから削除しますか？${sharing && !isLocalOnly(genre) ? '全員の画面から消えます。' : ''}`)) return;
+    removeItem(genre, item);
+    dialog.close();
+    toast(`「${item.name}」を削除しました`);
+    if (current.view === 'genreImages') genreImages(genre.id);
+  }
+  return h('div', { class: 'stack dangerzone' },
+    h('h3', {}, 'このお題を削除'),
+    h('p', { class: 'dim' }, '出題しないお題を、リストから消します。難易度や画像も消えます。'),
+    button('お題をリストから削除', remove, 'small danger'));
 }
 
 const IMAGE_FIELDS = [['image', '画像'], ['name', '名前'], ['level', '難易度']];
@@ -813,7 +891,8 @@ function openPicker(genre, item) {
   const name = h('input', { value: item.name, maxlength: 200, required: true, oninput: syncQuery });
   const level = levelSelect(item, '難易度');
   const typedName = () => parseItems(name.value)[0] ?? '';
-  let autoQuery = buildQuery(genre, item.name);
+  const queryMode = state.settings.queryMode;
+  let autoQuery = buildQuery(genre, item.name, queryMode);
   const query = h('input', { value: autoQuery, 'aria-label': '検索語' });
   const provider = h('select', { 'aria-label': '検索先' },
     Object.entries(PROVIDERS).map(([id, label]) => h('option', { value: id, selected: id === state.settings.provider }, label)));
@@ -824,7 +903,7 @@ function openPicker(genre, item) {
 
   // 検索語を自分で書き換えていなければ、名前の変更に合わせる
   function syncQuery() {
-    const next = buildQuery(genre, typedName());
+    const next = buildQuery(genre, typedName(), queryMode);
     if (query.value === autoQuery) query.value = next;
     autoQuery = next;
   }
@@ -907,12 +986,14 @@ function openPicker(genre, item) {
       field('難易度', level, '難しいものほど、45秒の間に出題されにくくなります。'),
       h('div', {}, h('button', { class: 'btn primary', type: 'submit' }, '名前と難易度を保存'))),
     h('h3', {}, '画像を差し替える'),
+    h('p', { class: 'dim' }, '検索はクレジットを消費します。検索ワードを確かめてから押してください。'),
     h('form', { class: 'row', onsubmit: search }, query, provider, h('button', { class: 'btn primary', type: 'submit' }, '検索')),
     item.image && isBroken(item.image.url) && h('p', { class: 'error' }, '今の画像は、この端末で表示できません。'),
     message, grid,
     h('form', { class: 'row', onsubmit: useUrl }, url, h('button', { class: 'btn', type: 'submit' }, 'URLの画像を使う')),
     field('手元の画像を使う', h('input', { type: 'file', accept: 'image/*', onchange: useFile })),
-    item.image && h('div', {}, button('画像を外す（出題しない）', () => apply(null), 'small danger'))));
+    item.image && h('div', {}, button('画像を外す（お題は残す）', () => apply(null), 'small danger')),
+    removeSection(genre, item, dialog)));
   if (item.candidates?.length) {
     message.textContent = '前回の検索候補です。';
     showCandidates(item.candidates);

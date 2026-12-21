@@ -14,7 +14,7 @@ export const state = {
   plays: [],
   genreLog: [],
   players: [],
-  settings: { provider: 'auto', tavilyKey: '', claudeKey: '', muted: false, mode: 'jikkuri', kind: 'practice' },
+  settings: { provider: 'auto', queryMode: 'item', tavilyKey: '', claudeKey: '', muted: false, mode: 'jikkuri', kind: 'practice' },
   deletedGenres: {}, // 同梱データの復活を防ぐための削除記録 { id: 削除日時 }
   user: null, // ログイン中の人 { uid, name }。保存しない
   pending: {}, // 共有データベースへ未送信の変更 { id: 変更した人のuid（不明なら true） }
@@ -272,6 +272,17 @@ export function saveGenre({ id, name, hint, type = 'image', entries }) {
   touchGenre(genre);
   logGenre(existing ? '編集' : '追加', genre);
   return genre;
+}
+
+/** お題を1件消す。共有時は、最後に同期した時点にあったお題として、ほかの端末からも消える。 */
+export function removeItem(genre, item) {
+  genre.items = genre.items.filter((i) => i.id !== item.id);
+  if (state.pendingEdits[genre.id]?.[item.id]) {
+    delete state.pendingEdits[genre.id][item.id];
+    saveKv('pendingEdits');
+  }
+  touchGenre(genre);
+  logGenre('編集', genre);
 }
 
 /** ジャンル名だけを変える。お題・画像・難易度には触れない。 */
