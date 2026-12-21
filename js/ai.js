@@ -1,14 +1,16 @@
 // テーマの単語から、お題の候補をClaude（AI）に作ってもらう。
 // Claudeはウェブ検索で今の情報を確かめ、次のどちらかで答える。
 //   広すぎるテーマ（例: サッカー）→ 具体的で一般的なジャンルを3つ提案する
-//   ちょうどよいテーマ → 知名度と難易度を考えた候補を50〜100件返す
+//   ちょうどよいテーマ → 知名度と難易度を考えた候補を、指定の件数（10件刻み）だけ返す
+// 単語のテーマに加えて、自由に書いた要望（ニュアンス）も伝えられる。
 // SDKは Firebase と同じく、使うときにだけ読み込む（ビルド不要のまま）。
 import { TYPES, itemKey, makeEntry } from './quiz.js';
 
 const SDK = 'https://esm.sh/@anthropic-ai/sdk@1.23.0';
 const MODEL = 'claude-haiku-5-5'; // お題の候補作りには十分で、費用が安い（1回 数円ほど）
-export const MIN_ITEMS = 50;
-export const MAX_ITEMS = 100;
+export const COUNTS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]; // 選べる件数
+export const DEFAULT_COUNT = 50;
+export const MAX_NUANCE = 400; // 要望の最大文字数
 const LEVEL_IDS = ['easy', 'normal', 'hard'];
 
 /** 貼り付け時に混ざる空白・引用符・不可視文字を除き、キー本体だけを返す。 */
@@ -22,17 +24,28 @@ const HOW_TO_WRITE = {
   reading: 'question に読み方を問う漢字の語（地名・人名・難読語など）を書き、answer にその読み方をひらがなで書く。',
 };
 
+/** 件数を選べる値にそろえる。 */
+export function normalizeCount(n) {
+  const v = Number(n);
+  return COUNTS.includes(v) ? v : DEFAULT_COUNT;
+}
+
 const SYSTEM = `あなたは、テレビの早押しクイズ番組のような「45秒で次々に答える」ゲームの問題作家です。
 回答者は口頭で答え、進行役が正誤を判定します。日本の一般の人が遊びます。
 
 手順:
-1. まず、テーマが1つのジャンルとして遊ぶには広すぎるかを判断する。
+依頼には「テーマ」と、作り手が自由に書いた「要望」の両方、またはどちらか一方があります。
+要望（対象の範囲・時代・年齢層・切り口・難しさ・避けたいものなど）は、テーマより具体的な指示として最優先で守る。
+
+1. まず、テーマと要望を合わせても、1つのジャンルとして遊ぶには広すぎるかを判断する。
    広すぎる例: 「サッカー」「歴史」「動物」「アニメ」（選手・チーム・大会・用語などが混ざり、お題の種類が定まらない）。
    ちょうどよい例: 「Jリーグのチーム」「森保ジャパンの選手」「戦国武将」「ちいかわのキャラクター」。
-2. 広すぎる場合は、suggest_genres ツールで、具体的で、かつなるべく多くの人が知っていて、候補を${MIN_ITEMS}件以上作れるジャンルを3つ提案する。
-3. ちょうどよい場合は、web_search で最新の情報（現在の所属・メンバー・名称など）を確かめてから、submit_items ツールで候補を${MIN_ITEMS}〜${MAX_ITEMS}件提出する。
-   - 知名度・一般の理解度が高いものを優先して選ぶ。マニアしか知らないものは入れない。
-   - level は、一般の人にとっての難しさで付ける。easy（ほとんどの人が答えられる）・normal（ある程度知っていれば答えられる）・hard（よく知っている人なら答えられる）が、おおよそ4:4:2になるようにする。
+   「サッカー」でも、要望に「2000年代に日本代表で活躍した選手」とあれば、ちょうどよい。
+2. 広すぎる場合は、suggest_genres ツールで、要望に沿い、具体的で、かつなるべく多くの人が知っていて、指定の件数以上の候補を作れるジャンルを3つ提案する。
+3. ちょうどよい場合は、web_search で最新の情報（現在の所属・メンバー・名称など）を確かめてから、submit_items ツールで、依頼で指定された件数ちょうどの候補を提出する。
+   - 要望に反するものは入れない。
+   - 要望に特別な指定がなければ、知名度・一般の理解度が高いものを優先して選ぶ。マニアしか知らないものは入れない。
+   - level は、一般の人にとっての難しさで付ける。easy（ほとんどの人が答えられる）・normal（ある程度知っていれば答えられる）・hard（よく知っている人なら答えられる）。要望に難しさの指定がなければ、おおよそ4:4:2になるようにする。
    - 重複や、同じものの別表記を入れない。事実に自信がないものは入れない。
 必ずどちらか1つのツールを1回だけ呼んで終える。ツールの外に説明文は書かない。`;
 
@@ -63,9 +76,10 @@ const suggestTool = {
   },
 };
 
-const submitTool = {
-  name: 'submit_items',
-  description: `クイズのお題を${MIN_ITEMS}〜${MAX_ITEMS}件提出する。`,
+const SUBMIT = 'submit_items';
+const submitTool = (count) => ({
+  name: SUBMIT,
+  description: `クイズのお題をちょうど${count}件提出する。`,
   strict: true,
   eager_input_streaming: true,
   input_schema: {
@@ -77,7 +91,7 @@ const submitTool = {
       search_hint: { type: 'string', description: '画像検索で、同名の別物を避けるための補足ワード（例: サッカー クラブ）。画像以外は空文字' },
       items: {
         type: 'array',
-        description: `${MIN_ITEMS}〜${MAX_ITEMS}件。知名度の高いものから順に並べる。`,
+        description: `ちょうど${count}件。知名度の高いものから順に並べる。`,
         items: {
           type: 'object',
           additionalProperties: false,
@@ -91,12 +105,19 @@ const submitTool = {
       },
     },
   },
-};
+});
 
-/** 依頼文。chosen=true は、提案から選んだジャンルなので、もう広すぎるかを判断しない。 */
-export function buildRequest(theme, type, chosen) {
+/**
+ * 依頼文。chosen=true は、提案から選んだジャンルなので、もう広すぎるかを判断しない。
+ * nuance は作り手が自由に書いた要望、count はほしい件数。
+ */
+export function buildRequest({ theme = '', nuance = '', type, count = DEFAULT_COUNT, chosen = false }) {
+  const n = normalizeCount(count);
+  const wish = nuance.trim().slice(0, MAX_NUANCE);
   return [
-    `テーマ: ${theme}`,
+    theme.trim() ? `テーマ: ${theme.trim()}` : 'テーマ: （指定なし。要望から決めてください）',
+    wish ? `要望（最優先で守ってください）:\n<要望>\n${wish}\n</要望>` : '',
+    `ほしい件数: ちょうど${n}件`,
     `クイズの種類: ${TYPES[type].label}（${TYPES[type].text}）`,
     `書き方: ${HOW_TO_WRITE[type]}`,
     chosen ? 'このテーマは提案から選ばれたものです。広すぎるかは判断せず、submit_items で候補を提出してください。' : '',
@@ -113,8 +134,8 @@ export function readSuggestions(input) {
   return list.length ? list.slice(0, 3) : null;
 }
 
-/** 候補の形を確かめ、アプリのお題に直す。書式の合わないものと重複は除く。 */
-export function readItems(input, type) {
+/** 候補の形を確かめ、アプリのお題に直す。書式の合わないものと重複は除き、limit 件までにする。 */
+export function readItems(input, type, limit = Infinity) {
   const seen = new Set();
   const entries = [];
   for (const raw of Array.isArray(input?.items) ? input.items : []) {
@@ -125,6 +146,7 @@ export function readItems(input, type) {
     if (seen.has(key)) continue;
     seen.add(key);
     entries.push({ ...entry, level: LEVEL_IDS.includes(raw?.level) ? raw.level : 'normal' });
+    if (entries.length >= limit) break;
   }
   return { name: str(input?.genre_name, 60), hint: type === 'image' ? str(input?.search_hint, 100) : '', entries };
 }
@@ -166,13 +188,14 @@ export async function checkClaudeKey(apiKey) {
 }
 
 /**
- * 候補を作る。戻り値は { kind: 'broad', suggestions } か { kind: 'items', name, hint, entries }。
+ * 候補を作る。theme（単語）か nuance（自由な要望）の少なくとも一方が要る。count は 10〜100 の10件刻み。戻り値は { kind: 'broad', suggestions } か { kind: 'items', name, hint, entries }。
  * onProgress(文) で途中の様子を知らせる。signal で中止できる。
  */
-export async function generateItems({ apiKey, theme, type, chosen = false, onProgress = () => {}, signal }) {
+export async function generateItems({ apiKey, theme = '', nuance = '', count = DEFAULT_COUNT, type, chosen = false, onProgress = () => {}, signal }) {
   const { Anthropic, api } = await client(apiKey);
-  const messages = [{ role: 'user', content: buildRequest(theme, type, chosen) }];
-  const tools = [{ type: 'web_search_20260318', name: 'web_search', max_uses: 5 }, ...(chosen ? [] : [suggestTool]), submitTool];
+  const n = normalizeCount(count);
+  const messages = [{ role: 'user', content: buildRequest({ theme, nuance, type, count: n, chosen }) }];
+  const tools = [{ type: 'web_search_20260318', name: 'web_search', max_uses: 5 }, ...(chosen ? [] : [suggestTool]), submitTool(n)];
   try {
     for (let turn = 0; turn < 6; turn++) {
       onProgress('AIが考えています…');
@@ -197,12 +220,12 @@ export async function generateItems({ apiKey, theme, type, chosen = false, onPro
       const message = await stream.finalMessage();
       if (message.stop_reason === 'refusal') throw new Error('AIがこのテーマの候補作りを断りました。別の言葉でお試しください');
       if (message.stop_reason === 'max_tokens') throw new Error('候補が長くなりすぎました。もう一度お試しください');
-      const call = message.content.find((b) => b.type === 'tool_use' && (b.name === suggestTool.name || b.name === submitTool.name));
+      const call = message.content.find((b) => b.type === 'tool_use' && (b.name === suggestTool.name || b.name === SUBMIT));
       if (call?.name === suggestTool.name) {
         const suggestions = readSuggestions(call.input);
         if (suggestions) return { kind: 'broad', suggestions };
       } else if (call) {
-        const result = readItems(call.input, type);
+        const result = readItems(call.input, type, n);
         if (result.entries.length) return { kind: 'items', ...result };
       }
       // 検索の途中で一区切りした（pause_turn）か、ツールを使わずに終えた。続きを頼む

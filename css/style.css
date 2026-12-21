@@ -221,6 +221,7 @@ dialog::backdrop { background: #14204ab3; }
 /* AIで候補を作る */
 .ai-panel { padding: 16px; background: var(--paper); border: 2px dashed var(--line); border-radius: 4px; }
 .ai-panel .row > p { flex: 1 1 240px; }
+.ai-panel .ai-go { align-items: flex-end; } .ai-panel .ai-go > .field { flex: 0 1 160px; }
 
 /* 画像検索の確認 */
 fieldset.choices { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; border: 0; }
