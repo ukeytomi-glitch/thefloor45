@@ -136,3 +136,18 @@ test('ログインしていない端末や、別の人の端末からは変更�
   await a.flush(); await b.flush();
   assert.equal(b.genre(id).items[0].name, 'いぬ');
 });
+
+test('ジャンル名だけの変更が全員に届き、お題と難易度はそのまま残る', async () => {
+  const { a, b, id, settle } = await pair();
+  const dog = a.genre(id).items[0];
+  dog.level = 'hard'; a.store.touchGenre(a.genre(id), dog);
+  await settle();
+  const items = structuredClone(b.genre(id).items);
+  b.store.renameGenre(b.genre(id), 'どうぶつ');
+  await settle();
+  for (const c of [a, b]) {
+    assert.equal(c.genre(id).name, 'どうぶつ');
+    assert.deepEqual(c.genre(id).items, items);
+  }
+  assert.equal(b.store.state.genreLog.at(-1).action, '編集');
+});

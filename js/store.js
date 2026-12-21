@@ -274,6 +274,14 @@ export function saveGenre({ id, name, hint, type = 'image', entries }) {
   return genre;
 }
 
+/** ジャンル名だけを変える。お題・画像・難易度には触れない。 */
+export function renameGenre(genre, name) {
+  if (genre.name === name) return;
+  genre.name = name;
+  touchGenre(genre);
+  logGenre('編集', genre);
+}
+
 export function deleteGenre(genre) {
   state.genres.delete(genre.id);
   write('genres', 'delete', genre.id);

@@ -13,7 +13,7 @@ import { startSharing } from './share.js';
 import * as store from './store.js';
 import {
   LEVELS, addPlayer, deleteGenre, editItem, exportAll, exportGenres, genreNameTaken, importData, isLocalOnly, levelOf, openStore,
-  playableItems, removePlayer, saveGenre, state, touchGenre, updateSettings, userNameKey,
+  playableItems, removePlayer, renameGenre, saveGenre, state, touchGenre, updateSettings, userNameKey,
 } from './store.js';
 import { button, download, eyeIcon, field, formatDate, formatDay, h, picture, toast } from './ui.js';
 
@@ -497,6 +497,12 @@ function genreForm(id) {
         : h('div', { class: 'stack' }, h('h2', {}, 'クイズの種類'), h('div', { class: 'modes types' }, kinds), h('p', { class: 'dim' }, '種類は、保存したあとは変えられません。')),
       ai,
       field('ジャンル名', name),
+      g && h('div', {}, button('ジャンル名だけを保存', () => {
+        const error = saveName(g, name.value);
+        if (error) return toast(error);
+        toast('ジャンル名を変更しました（お題は保存していません）');
+        go('genreImages', id);
+      }, 'small')),
       hintField,
       h('div', { class: 'stack' }, field(itemsLabel, items), itemsHelp, blankButton, count, problems, preview),
       sharing && h('p', { class: 'dim' }, `保存すると、ジャンル名とお題が、このアプリを開いた全員に表示されます。編集した人として「${me().name}」の名前が残ります。`),
@@ -579,6 +585,40 @@ function aiPanel({ type, onItems }) {
     status, choices,
     h('p', { class: 'dim' }, 'AIの候補には誤りが含まれることがあります。遊ぶ前に確認してください。'));
   return panel;
+}
+
+/** ジャンル名だけを保存する。問題があれば、その説明を返す。 */
+function saveName(g, value) {
+  const text = value.trim();
+  if (!text) return 'ジャンル名を入力してください';
+  if (!canEdit()) return 'ログインしてから保存してください';
+  if (!state.genres.has(g.id)) return 'このジャンルは削除されました';
+  if (genreNameTaken(text, g.id)) return '同じ名前のジャンルがすでにあります';
+  renameGenre(g, text);
+  return '';
+}
+
+function openRenameDialog(g) {
+  if (!canEdit()) return;
+  const name = h('input', { value: g.name, maxlength: 60, required: true, autocomplete: 'off' });
+  const message = h('p', { class: 'error', role: 'alert' });
+  const dialog = h('dialog', { onclose: () => dialog.remove() });
+  function save(e) {
+    e.preventDefault();
+    message.textContent = saveName(g, name.value);
+    if (message.textContent) return;
+    dialog.close();
+    toast('ジャンル名を変更しました');
+    go('genreImages', g.id);
+  }
+  dialog.append(h('form', { class: 'stack', style: 'gap:16px', onsubmit: save },
+    h('h2', {}, 'ジャンル名を変更'),
+    field('ジャンル名', name, 'お題・画像・難易度はそのままです。'),
+    message,
+    h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, '保存'), button('キャンセル', () => dialog.close()))));
+  document.body.append(dialog);
+  dialog.showModal();
+  name.select();
 }
 
 /** 管理者だけに表示する、作成者の設定。 */
@@ -676,6 +716,7 @@ function genreImages(id) {
   render(
     h('div', { class: 'head' }, h('h1', {}, g.name),
       h('div', { class: 'row' },
+        editable && button('ジャンル名を変更', () => openRenameDialog(g)),
         editable && button('ジャンルを編集', () => go('genreForm', id)),
         button('遊ぶ', () => { session.genreId = id; go('home'); }, 'primary', { disabled: !playableItems(g).length }))),
     h('div', { class: 'stack' },
@@ -706,6 +747,7 @@ function genreTexts(g) {
   render(
     h('div', { class: 'head' }, h('h1', {}, g.name),
       h('div', { class: 'row' },
+        editable && button('ジャンル名を変更', () => openRenameDialog(g)),
         editable && button('ジャンルを編集', () => go('genreForm', g.id)),
         button('遊ぶ', () => { session.genreId = g.id; go('home'); }, 'primary', { disabled: !playableItems(g).length }))),
     h('div', { class: 'stack' },
@@ -1073,7 +1115,7 @@ function help() {
       steps(
         '「ジャンル」の「ジャンルを作る」を押します。',
         'クイズの種類を選び、ジャンル名と問題を1行に1つずつ入力します。「AIで候補を作る」にテーマを入れると、候補を自動で入れられます（設定でClaudeのAPIキーが必要）。',
-        '保存すると「お題」の画面が開きます。「編集」で、問題や答え、難易度を変えられます。'),
+        '保存すると「お題」の画面が開きます。「編集」で、問題や答え、難易度を変えられます。ジャンル名だけを変えるときは「ジャンル名を変更」を押します。'),
       h('h3', {}, 'クイズの種類と書き方'),
       terms('states',
         ['', '画像', 'お題の名前だけを書きます（例: 富士山）。保存すると画像を自動で探すので、合っているか確かめてください。お題が多いと数分かかることがあります。'],
