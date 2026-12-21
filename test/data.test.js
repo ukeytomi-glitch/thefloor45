@@ -8,6 +8,8 @@ const page = (title, index, src = `https://x/${title}.jpg`) => ({ title, index, 
 
 test('検索語にジャンル名と補足ワードを含める', () => {
   assert.equal(buildQuery({ name: 'ちいかわ', hint: 'キャラクター' }, 'うさぎ'), 'ちいかわ キャラクター うさぎ');
+  assert.equal(buildQuery({ name: 'ちいかわ', hint: 'キャラクター' }, 'うさぎ', 'genre'), 'ちいかわ キャラクター うさぎ');
+  assert.equal(buildQuery({ name: 'ちいかわ', hint: 'キャラクター' }, 'うさぎ', 'item'), 'うさぎ');
   assert.deepEqual(contextTerms({ name: '世界の建物', hint: '建築　塔' }), ['建築', '塔']);
 });
 

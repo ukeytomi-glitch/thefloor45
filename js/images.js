@@ -16,9 +16,15 @@ export function normalizeName(text) {
     .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
 }
 
-/** 検索に添える文脈。補足ワードがあればジャンル名と併用する。 */
-export function buildQuery(genre, itemName) {
-  return [genre.name, genre.hint, itemName].filter(Boolean).join(' ');
+/** 検索語の作り方。item はお題の単語だけ、genre はジャンル名と補足ワードを添える。 */
+export const QUERY_MODES = {
+  item: 'お題の単語だけ',
+  genre: 'ジャンル名＋補足ワード＋お題',
+};
+
+/** 検索語を作る。mode が item ならお題だけ、genre ならジャンル名と補足ワードを添える。 */
+export function buildQuery(genre, itemName, mode = 'genre') {
+  return mode === 'item' ? itemName : [genre.name, genre.hint, itemName].filter(Boolean).join(' ');
 }
 
 /** Wikipediaの記事に含まれるべき語。補足ワードがあればそれを優先する。 */
@@ -154,11 +160,11 @@ function dedupe(candidates) {
 }
 
 /**
- * お題の画像候補を集める。customQuery は手動検索用（文脈を自動付与しない）。
+ * お題の画像候補を集める。customQuery は手動検索用（文脈を自動付与しない）。queryMode は buildQuery の mode。
  * 戻り値: { candidates, errors }。一部の検索先が失敗しても残りの結果は返す。
  */
-export async function searchImages(genre, itemName, { provider, tavilyKey, customQuery }) {
-  const query = customQuery || buildQuery(genre, itemName);
+export async function searchImages(genre, itemName, { provider, tavilyKey, customQuery, queryMode }) {
+  const query = customQuery || buildQuery(genre, itemName, queryMode);
   const run = {
     tavily: () => searchTavily(query, tavilyKey),
     wikipedia: async () => (customQuery
