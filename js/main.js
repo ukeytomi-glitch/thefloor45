@@ -1,4 +1,4 @@
-import { MAX_ITEMS, MIN_ITEMS, checkClaudeKey, cleanClaudeKey, generateItems } from './ai.js';
+import { COUNTS, DEFAULT_COUNT, MAX_NUANCE, checkClaudeKey, cleanClaudeKey, generateItems } from './ai.js';
 import { connectCloud } from './cloud.js';
 import { FIREBASE } from './config.js';
 import { play, setMuted, unlockAudio } from './audio.js';
@@ -533,12 +533,17 @@ function genreForm(id) {
 }
 
 /**
- * テーマの単語から、AIにお題の候補を作ってもらう欄。広すぎるテーマなら、ジャンルを3つ提案してもらい選ぶ。
+ * テーマの単語と自由な要望（ニュアンス）から、選んだ件数だけAIにお題の候補を作ってもらう欄。
+ * 広すぎるテーマなら、ジャンルを3つ提案してもらい選ぶ。
  * onItems(result) は候補を入力欄に入れ、入れた件数を返す。
  */
 function aiPanel({ type, onItems }) {
   const panel = h('section', { class: 'stack ai-panel' });
   const theme = h('input', { maxlength: 60, placeholder: '例: Jリーグのチーム、戦国武将、サッカー', 'aria-label': 'テーマ', onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); run(theme.value.trim(), false); } } });
+  const nuance = h('textarea', { class: 'short', maxlength: MAX_NUANCE, 'aria-label': '要望（ニュアンス）',
+    placeholder: '例: 2000年代に日本代表で活躍した選手。子どもでも分かる有名どころ中心で、引退した人も入れてOK' });
+  const count = h('select', { 'aria-label': '件数' },
+    COUNTS.map((n) => h('option', { value: n, selected: n === DEFAULT_COUNT }, `${n}件`)));
   const startButton = button('候補を作る', () => run(theme.value.trim(), false), 'primary');
   const status = h('p', { role: 'status' });
   const choices = h('div', { class: 'stack' });
@@ -547,35 +552,40 @@ function aiPanel({ type, onItems }) {
   function busy(on) {
     startButton.disabled = on;
     theme.disabled = on;
+    nuance.disabled = on;
+    count.disabled = on;
     choices.querySelectorAll('button').forEach((b) => { b.disabled = on; });
   }
 
   async function run(text, chosen) {
-    if (!text) { theme.focus(); return toast('テーマを入力してください'); }
+    const wish = nuance.value.trim();
+    if (!text && !wish) { theme.focus(); return toast('テーマか要望を入力してください'); }
+    const want = Number(count.value);
+    const label = text ? `「${text}」` : '要望';
     if (!state.settings.claudeKey) return toast('設定画面でClaudeのAPIキーを登録してください');
     controller = new AbortController();
     stopAi = () => controller?.abort();
     const cancel = button('中止', () => controller?.abort(), 'small');
     busy(true);
     status.className = '';
-    status.replaceChildren(`「${text}」の候補を作っています…`, ' ', cancel);
+    status.replaceChildren(`${label}の候補を${want}件作っています…`, ' ', cancel);
     const kind = TYPES[type()].label;
     try {
       const result = await generateItems({
-        apiKey: state.settings.claudeKey, theme: text, type: type(), chosen, signal: controller.signal,
-        onProgress: (note) => { status.firstChild.textContent = `「${text}」: ${note}（1〜3分かかります）`; },
+        apiKey: state.settings.claudeKey, theme: text, nuance: wish, count: want, type: type(), chosen, signal: controller.signal,
+        onProgress: (note) => { status.firstChild.textContent = `${label}: ${note}（1〜3分かかります）`; },
       });
       if (result.kind === 'broad') {
-        status.textContent = `「${text}」は広いテーマです。どれで${kind}のジャンルを作りますか？`;
+        status.textContent = `${label}は広いテーマです。どれで${kind}のジャンルを作りますか？（要望と件数はそのまま使います）`;
         choices.replaceChildren(
           h('div', { class: 'modes' }, result.suggestions.map((sug) => h('button', {
             type: 'button', class: 'mode', onclick: () => { theme.value = sug.name; run(sug.name, true); },
           }, h('strong', {}, sug.name), h('span', {}, sug.reason)))),
-          h('div', {}, button(`提案を使わず「${text}」のまま作る`, () => run(text, true), 'small')));
+          h('div', {}, button(`提案を使わず${label}のまま作る`, () => run(text, true), 'small')));
       } else {
         choices.replaceChildren();
         const added = onItems(result);
-        const few = result.entries.length < MIN_ITEMS ? `（目標の${MIN_ITEMS}件に届きませんでした）` : '';
+        const few = result.entries.length < want ? `（指定の${want}件に届かず${result.entries.length}件でした）` : '';
         status.textContent = added
           ? `${added}件の候補を下の欄に入れました${few}。内容を確かめ、不要な行を消してから保存してください。難易度はAIが付けたものを使い、保存後に変えられます。`
           : 'AIが作った候補は、すべて入力済みのお題と同じでした。';
@@ -592,9 +602,12 @@ function aiPanel({ type, onItems }) {
 
   panel.append(
     h('h2', {}, 'AIで候補を作る（任意）'),
-    h('p', { class: 'dim' }, `テーマの単語を入れると、AIがウェブで調べ、知名度や難易度を考えた候補を${MIN_ITEMS}〜${MAX_ITEMS}件ほど作って下の欄に入れます。広すぎるテーマ（例: サッカー）なら、具体的なジャンルを3つ提案します。下の欄に手で入力してもかまいません。`),
+    h('p', { class: 'dim' }, 'テーマと、どんな候補がほしいかの要望を入れると、AIがウェブで調べ、選んだ件数の候補を作って下の欄に入れます。テーマが広すぎる（例: サッカー）なら、具体的なジャンルを3つ提案します。下の欄に手で入力してもかまいません。'),
     state.settings.claudeKey
-      ? h('div', { class: 'row' }, theme, startButton)
+      ? h('div', { class: 'stack' },
+        field('テーマ', theme),
+        field('要望・ニュアンス（任意）', nuance, '範囲・時代・年齢層・難しさ・入れてほしくないものなど、自由に書いてください。AIはテーマより要望を優先します。'),
+        h('div', { class: 'row ai-go' }, field('件数', count), startButton))
       : h('div', { class: 'row' }, h('p', { class: 'dim' }, '使うには、設定画面でClaude（Anthropic）のAPIキーを登録してください。'), button('設定を開く', () => go('settings'), 'small')),
     status, choices,
     h('p', { class: 'dim' }, 'AIの候補には誤りが含まれることがあります。遊ぶ前に確認してください。'));
